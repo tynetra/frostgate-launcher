@@ -1,15 +1,32 @@
-name: Windows Launcher
+name: Launcher release
 on:
   push:
     branches: [main]
+    tags: ['v*']
+  pull_request:
   workflow_dispatch:
 permissions:
   contents: read
+
+concurrency:
+  group: launcher-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  portable:
+  build:
+    if: github.event.deleted != true
     runs-on: windows-latest
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate release version
+        shell: pwsh
+        run: |
+          $package = (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages | Where-Object name -eq 'frostgate-launcher'
+          if (!$package.version) { throw 'Missing Launcher version' }
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne "v$($package.version)") { throw 'Tag and Cargo version mismatch' }
       - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
       - run: cargo +stable fmt --check
       - run: node --check ui/app.js
@@ -22,19 +39,7 @@ jobs:
           KEY_VALUE: ${{ vars.FROSTGATE_PUBLIC_KEY }}
         run: |
           if ($env:URL_VALUE -or $env:KEY_VALUE) {
-            if ($env:URL_VALUE -notmatch '^https://[^?#@]+
-      - run: ./scripts/smoke.ps1
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Frostgate-Launcher
-          path: target/portable/Frostgate-Launcher.exe
-          if-no-files-found: error -or $env:KEY_VALUE -notmatch '^[a-f0-9]{64}
-      - run: ./scripts/smoke.ps1
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Frostgate-Launcher
-          path: target/portable/Frostgate-Launcher.exe
-          if-no-files-found: error) {
+            if ($env:URL_VALUE -notmatch '^https://[^?#@]+$' -or $env:KEY_VALUE -notmatch '^[a-f0-9]{64}$') {
               throw "Set both the public URL and the Ed25519 public key"
             }
             $env:FROSTGATE_CDN = $env:URL_VALUE
@@ -42,8 +47,49 @@ jobs:
           }
           cargo +stable build --locked --release
       - run: ./scripts/smoke.ps1
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
+        if: github.event_name != 'pull_request'
         with:
-          name: Frostgate-Launcher
+          archive: false
           path: target/portable/Frostgate-Launcher.exe
           if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: build
+    if: github.event_name == 'push' && github.ref_type == 'tag' && github.event.created
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: Frostgate-Launcher.exe
+          path: assets
+      - name: Publish only verified assets
+        working-directory: assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          version="${tag#v}"
+          file=Frostgate-Launcher.exe
+          test -s "$file"
+          hash=$(sha256sum -- "$file" | cut -d' ' -f1)
+          notes="Portable Windows x64 · WebView2 required. SHA-256: $hash"
+          check_tag() {
+            test "$(gh api "repos/$GH_REPO/commits/$tag" --jq .sha)" = "$GITHUB_SHA"
+          }
+          check_tag
+          flags=()
+          if [[ "$version" == *-* ]]; then flags+=(--prerelease); fi
+          gh release create "$tag" --verify-tag --draft --title "Frostgate Launcher $tag" --notes "$notes" "${flags[@]}" "$file"
+          gh release view "$tag" --json assets,isDraft > ../draft.json
+          jq -e --arg name "$file" --arg digest "sha256:$hash" '.isDraft and (.assets | length == 1) and .assets[0].name == $name and .assets[0].digest == $digest' ../draft.json
+          check_tag
+          gh release edit "$tag" --draft=false
+          gh release view "$tag" --json url,isDraft --jq 'select(.isDraft == false) | .url' >> "$GITHUB_STEP_SUMMARY"

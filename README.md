@@ -33,3 +33,5 @@ cargo build --release --locked
 Скрипт копирует EXE в `target/portable` и проверяет запуск WebView и обмен с Rust с временными настройками. GitHub Actions сохраняет EXE как артефакт при обновлении main или ручном запуске.
 
 В vendor включены frostgate-contracts и frostgate-delta из Frostgate Publisher (be1efe99). При изменениях формата синхронизируйте эти библиотеки с Publisher.
+
+При отправке нового тега v* GitHub Actions сверяет версию с Cargo.toml, запускает тесты и проверку окна, затем публикует один Frostgate-Launcher.exe после сверки SHA-256.
