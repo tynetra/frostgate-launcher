@@ -223,3 +223,38 @@ fn signed_locale_and_catalog_continuity() -> Result<()> {
     assert!(resolve(&s, &key, &mut trust).is_err());
     Ok(())
 }
+#[test]
+fn resume_and_recover_corrupt_mirror() -> Result<()> {
+    struct Replicas(bool);
+    impl Source for Replicas {
+        fn open(&self, _: &str) -> Result<Option<Box<dyn Read>>> {
+            unreachable!()
+        }
+        fn count(&self) -> usize {
+            3
+        }
+        fn stream(&self, _: &str, i: usize, offset: u64) -> Result<(Box<dyn Read>, u64)> {
+            let data = match i {
+                0 => anyhow::bail!("offline"),
+                1 if self.0 => b"abc".to_vec(),
+                1 => b"broken".to_vec(),
+                _ => {
+                    assert_eq!(offset, if self.0 { 3 } else { 0 });
+                    b"abcdef"[offset as usize..].to_vec()
+                }
+            };
+            Ok((Box::new(Cursor::new(data)), offset))
+        }
+    }
+    for partial in [true, false] {
+        let mut s = Fake::default();
+        let f = entry(&mut s, "Wow.exe", b"abcdef");
+        let key = publish(&mut s, vec![f], 1)?;
+        let ms = resolve(&s, &key, &mut Trust::default())?;
+        let dir = tempfile::tempdir()?;
+        let p = engine::plan(dir.path(), &Install::default(), ms, |_, _| {})?;
+        engine::apply(&Replicas(partial), dir.path(), &p, |_, _| {}, || Ok(()))?;
+        assert_eq!(fs::read(dir.path().join("Wow.exe"))?, b"abcdef");
+    }
+    Ok(())
+}

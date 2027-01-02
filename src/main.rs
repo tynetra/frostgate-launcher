@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod engine;
+mod mirrors;
+mod network;
 mod source;
 #[cfg(test)]
 mod tests;
@@ -18,6 +20,8 @@ use tauri::Manager;
 
 #[derive(Default, Serialize, Deserialize)]
 struct Config {
+    #[serde(default)]
+    mirrors: Option<mirrors::SignedList>,
     folder: Option<PathBuf>,
     games: BTreeMap<PathBuf, Install>,
 }
@@ -73,8 +77,9 @@ impl App {
             match action {
                 "check" => {
                     self.plan = None;
-                    let (cdn, key) = Cdn::connect()?;
-                    let ms = source::resolve(&cdn, &key, &mut game.trust)?;
+                    let (cdn, key) = Cdn::connect(&mut self.config.mirrors, true)?;
+                    self.save()?;
+                    let ms = cdn.resolve(&key, &mut game.trust)?;
                     let plan = engine::plan(&root, &game, ms, progress)?;
                     if plan.info.count == 0 {
                         game = plan.next.clone();
@@ -85,7 +90,7 @@ impl App {
                 }
                 "apply" => {
                     let plan = self.plan.take().context("Повторите проверку")?;
-                    let (cdn, _) = Cdn::connect()?;
+                    let (cdn, _) = Cdn::connect(&mut self.config.mirrors, false)?;
                     engine::apply(&cdn, &root, &plan, progress, || {
                         game.pending = true;
                         self.config.games.insert(root.clone(), game);

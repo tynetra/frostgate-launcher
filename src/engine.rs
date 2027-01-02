@@ -131,15 +131,44 @@ pub fn plan(
     })
 }
 fn download(src: &impl Source, dir: &Path, key: &str, size: u64, h: &str) -> Result<NamedTempFile> {
-    use std::io::Read;
-    let mut reader = src.open(key)?.context("Объект не найден")?.take(size + 1);
+    use std::io::{Read, Seek, SeekFrom};
     let mut tmp = NamedTempFile::new_in(dir)?;
-    ensure!(
-        std::io::copy(&mut reader, &mut tmp)? == size && checksum(tmp.path(), &|_, _| true)? == h,
-        "Ошибка проверки файла"
-    );
-    tmp.as_file().sync_all()?;
-    Ok(tmp)
+    let mut offset = 0;
+    let mut last = anyhow::anyhow!("Нет доступных зеркал");
+    for index in 0..src.count() {
+        for attempt in 0..2 {
+            let requested = offset;
+            let (reader, start) = match src.stream(key, index, requested) {
+                Ok(pair) => pair,
+                Err(e) => {
+                    last = e;
+                    break;
+                }
+            };
+            ensure!(start == 0 || start == offset, "Неверное смещение");
+            tmp.as_file_mut().set_len(start)?;
+            tmp.seek(SeekFrom::Start(start))?;
+            let result = std::io::copy(&mut reader.take(size - start + 1), &mut tmp);
+            offset = tmp.as_file().metadata()?.len();
+            if offset == size && checksum(tmp.path(), &|_, _| true)? == h {
+                tmp.as_file().sync_all()?;
+                src.verified(index);
+                return Ok(tmp);
+            }
+            last = result
+                .err()
+                .map(anyhow::Error::from)
+                .unwrap_or_else(|| anyhow::anyhow!("Ошибка проверки файла"));
+            if offset < size {
+                break;
+            }
+            offset = 0;
+            if start == 0 || attempt == 1 {
+                break;
+            }
+        }
+    }
+    Err(last.context("Не удалось скачать файл с зеркал"))
 }
 fn stage(
     src: &impl Source,

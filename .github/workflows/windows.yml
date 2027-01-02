@@ -39,10 +39,10 @@ jobs:
           KEY_VALUE: ${{ vars.FROSTGATE_PUBLIC_KEY }}
         run: |
           if ($env:URL_VALUE -or $env:KEY_VALUE) {
-            if ($env:URL_VALUE -notmatch '^https://[^?#@]+$' -or $env:KEY_VALUE -notmatch '^[a-f0-9]{64}$') {
-              throw "Set both the public URL and the Ed25519 public key"
+            if (($env:URL_VALUE -and $env:URL_VALUE -notmatch '^https://[^?#@]+$') -or $env:KEY_VALUE -notmatch '^[a-f0-9]{64}$') {
+              throw "Check the optional HTTPS address and required Ed25519 public key"
             }
-            $env:FROSTGATE_CDN = $env:URL_VALUE
+            if ($env:URL_VALUE) { $env:FROSTGATE_CDN = $env:URL_VALUE }
             $env:FROSTGATE_PUBLIC_KEY = $env:KEY_VALUE
           }
           cargo +stable build --locked --release

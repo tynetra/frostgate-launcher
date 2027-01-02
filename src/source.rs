@@ -2,14 +2,19 @@ use anyhow::{Context, Result, ensure};
 use ed25519_dalek::{Signature, VerifyingKey};
 use frostgate_contracts::{Manifest, catalog::Catalog};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeSet, io::Read, time::Duration};
+use std::{collections::BTreeSet, io::Read};
 
 pub const PRODUCT: &str = "frostgate-game";
 pub const BUILD: u32 = 12340;
-const CDN: Option<&str> = option_env!("FROSTGATE_CDN");
-const PUBLIC: Option<&str> = option_env!("FROSTGATE_PUBLIC_KEY");
-
+pub use crate::network::Cdn;
 pub trait Source {
+    fn verified(&self, _index: usize) {}
+    fn count(&self) -> usize {
+        1
+    }
+    fn stream(&self, key: &str, _index: usize, _offset: u64) -> Result<(Box<dyn Read>, u64)> {
+        Ok((self.open(key)?.context("Объект не найден")?, 0))
+    }
     fn open(&self, key: &str) -> Result<Option<Box<dyn Read>>>;
     fn metadata(&self, key: &str, limit: u64) -> Result<Option<Vec<u8>>> {
         let Some(reader) = self.open(key)? else {
@@ -23,71 +28,6 @@ pub trait Source {
     fn required(&self, key: &str, limit: u64) -> Result<Vec<u8>> {
         self.metadata(key, limit)?
             .with_context(|| format!("На сервере нет {key}"))
-    }
-}
-pub struct Cdn {
-    client: reqwest::blocking::Client,
-    base: reqwest::Url,
-}
-impl Cdn {
-    pub fn configured() -> bool {
-        CDN.is_some() && PUBLIC.is_some()
-    }
-    pub fn connect() -> Result<(Self, VerifyingKey)> {
-        let mut base = reqwest::Url::parse(CDN.context("Адрес обновлений не настроен")?)?;
-        ensure!(
-            base.scheme() == "https"
-                && base.host().is_some()
-                && base.username().is_empty()
-                && base.password().is_none()
-                && base.query().is_none()
-                && base.fragment().is_none(),
-            "Нужен HTTPS-адрес раздачи"
-        );
-        if !base.path().ends_with('/') {
-            base.path_segments_mut()
-                .map_err(|_| anyhow::anyhow!("CDN"))?
-                .push("");
-        }
-        let raw = PUBLIC.context("Нет ключа Publisher")?.trim();
-        ensure!(raw.len() == 64 && raw.is_ascii(), "Неверный ключ Publisher");
-        let mut bytes = [0; 32];
-        for (i, b) in bytes.iter_mut().enumerate() {
-            *b = u8::from_str_radix(&raw[2 * i..2 * i + 2], 16)?;
-        }
-        let key = VerifyingKey::from_bytes(&bytes)?;
-        let client = reqwest::blocking::Client::builder()
-            .https_only(true)
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(15))
-            .timeout(Duration::from_secs(7200))
-            .build()?;
-        Ok((Self { client, base }, key))
-    }
-}
-impl Source for Cdn {
-    fn open(&self, key: &str) -> Result<Option<Box<dyn Read>>> {
-        let url = self.base.join(key)?;
-        ensure!(
-            url.as_str().starts_with(self.base.as_str()),
-            "Недопустимый адрес"
-        );
-        let mut request = self.client.get(url);
-        if key.starts_with("channels/") || key.contains("/manifest.") {
-            request = request.timeout(Duration::from_secs(40));
-        }
-        let response = request
-            .send()
-            .context("Нет соединения с сервером обновлений")?;
-        if response.status() == 404 {
-            return Ok(None);
-        }
-        ensure!(
-            response.status() == 200,
-            "Сервер вернул HTTP {}",
-            response.status()
-        );
-        Ok(Some(Box::new(response)))
     }
 }
 #[derive(Serialize, Deserialize)]
