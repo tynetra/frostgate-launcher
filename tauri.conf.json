@@ -1,0 +1,28 @@
+{
+  "productName": "Frostgate Launcher",
+  "identifier": "io.frostgate.launcher",
+  "build": {
+    "frontendDist": "ui"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "title": "Frostgate Launcher",
+        "width": 890,
+        "height": 620,
+        "minWidth": 620,
+        "minHeight": 520
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; style-src 'self'; img-src 'self' data:; connect-src ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": false,
+    "icon": [
+      "icons/icon.ico"
+    ]
+  }
+}
